@@ -1,0 +1,25 @@
+{
+  "name": "messagepilot",
+  "version": "1.0.0",
+  "description": "MessagePilot is an AI-powered communication assistant that generates context-aware, platform-specific messages using Google Gemini. It combines deterministic intent detection with LLM-powered generation to create professional, platform-aware messages for everyday communication.",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SaiSriHarsha-blip/ai-communication-assistant.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/SaiSriHarsha-blip/ai-communication-assistant/issues"
+  },
+  "homepage": "https://github.com/SaiSriHarsha-blip/ai-communication-assistant#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11"
+  }
+}
