@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -12,9 +12,11 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
 import { Button } from "@/components/ui/button";
 import { useGenerateMessageContext } from "./generate-message-form";
 import { ClarificationAlert } from "./clarification-alert";
+import { QuotaStatusBanner } from "./quota-status-banner";
 import {
   type MessageLanguage,
   type MessageRelationship,
@@ -65,8 +67,15 @@ type MessageFormValues = z.infer<typeof messageFormSchema>;
 export function MessageInputForm() {
   const { generate, isLoading, data, clarification, error, lastRequest } =
     useGenerateMessageContext();
+  const { quota, refreshQuota } = useAuth();
 
   const [showAdvanced, setShowAdvanced] = useState(false);
+
+  useEffect(() => {
+    if (data || error) {
+      void refreshQuota();
+    }
+  }, [data, error, refreshQuota]);
 
   const {
     register,
@@ -133,6 +142,9 @@ export function MessageInputForm() {
       onSubmit={handleSubmit(onSubmit)}
       className="mt-9 flex flex-col gap-5 max-w-2xl"
     >
+      {/* Guest Verification / Quota Banner */}
+      <QuotaStatusBanner />
+
       {/* Raw Message input */}
       <div className="flex flex-col gap-2">
         <label
@@ -410,7 +422,7 @@ export function MessageInputForm() {
         <Button
           size="lg"
           type="submit"
-          disabled={isLoading}
+          disabled={isLoading || quota?.remaining === 0}
           className="w-full sm:w-auto"
         >
           {isLoading ? (

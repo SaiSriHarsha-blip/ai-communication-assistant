@@ -7,14 +7,20 @@ APIError handling, and generic exception handling with genai.Client mocked (zero
 
 from typing import Any
 from unittest.mock import MagicMock
+from google.genai import types
 from google.genai.errors import APIError
+import httpx
 import pytest
 
-from app.config import Settings
+from app.config import Settings, settings
 from app.models.gemini_response import GeminiResponse
 from app.models.message import MessageVariant
 from app.services.base_llm import BaseLLM
-from app.services.gemini_service import GeminiService, GeminiServiceError
+from app.services.gemini_service import (
+    GeminiService,
+    GeminiServiceError,
+    GeminiTimeoutError,
+)
 
 
 @pytest.fixture
@@ -52,9 +58,37 @@ class TestGeminiServiceInitialization:
         service = GeminiService(api_key="test-api-key-abc", model_name="custom-model")
 
         assert service.model_name == "custom-model"
-        # Verify genai.Client was called with the explicit key
+        # Verify genai.Client was called with the explicit key and finite timeout
         from app.services.gemini_service import genai
-        genai.Client.assert_called_once_with(api_key="test-api-key-abc")
+        expected_timeout_ms = max(1, int(round(settings.GEMINI_TIMEOUT_SECONDS * 1000)))
+        genai.Client.assert_called_once_with(
+            api_key="test-api-key-abc",
+            http_options=types.HttpOptions(timeout=expected_timeout_ms),
+        )
+
+    def test_custom_timeout_configures_http_options(
+        self, mock_genai_client: MagicMock
+    ) -> None:
+        service = GeminiService(
+            api_key="test-api-key-custom",
+            timeout_seconds=45.0,
+        )
+
+        assert service.timeout_seconds == 45.0
+        from app.services.gemini_service import genai
+        genai.Client.assert_called_once_with(
+            api_key="test-api-key-custom",
+            http_options=types.HttpOptions(timeout=45000),
+        )
+
+    def test_non_positive_timeout_raises_gemini_service_error(
+        self, mock_genai_client: MagicMock
+    ) -> None:
+        with pytest.raises(
+            GeminiServiceError,
+            match="Gemini timeout must be positive.",
+        ):
+            GeminiService(api_key="test-api-key", timeout_seconds=0)
 
     def test_initialization_exception_wrapped_in_gemini_service_error(
         self, mocker: Any
@@ -170,6 +204,34 @@ class TestGeminiServiceGeneration:
             match="Unexpected Gemini error: Socket connection forcibly closed",
         ):
             service.generate("Valid prompt")
+
+    @pytest.mark.parametrize(
+        "timeout_exc",
+        [
+            httpx.ReadTimeout("timed out"),
+            TimeoutError("upstream timeout"),
+        ],
+    )
+    def test_timeout_exception_raises_gemini_timeout_error_without_leaking_secrets(
+        self,
+        service: GeminiService,
+        mock_genai_client: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+        timeout_exc: Exception,
+    ) -> None:
+        mock_genai_client.models.generate_content.side_effect = timeout_exc
+        secret_prompt = "Secret user payload for Alice"
+
+        with caplog.at_level("WARNING", logger="app.services.gemini_service"):
+            with pytest.raises(
+                GeminiTimeoutError,
+                match="AI generation service timed out",
+            ):
+                service.generate(secret_prompt)
+
+        assert "valid-mock-key" not in caplog.text
+        assert secret_prompt not in caplog.text
+        assert "timed out" in caplog.text
 
 
 @pytest.mark.unit

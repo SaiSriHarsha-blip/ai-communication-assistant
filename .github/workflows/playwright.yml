@@ -33,6 +33,31 @@ jobs:
           htmlcov/
         retention-days: 30
 
+  frontend-build:
+    name: Frontend Lint & Build
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v7
+      with:
+        node-version: lts/*
+        cache: npm
+        cache-dependency-path: |
+          package-lock.json
+          frontend/package-lock.json
+    - name: Install frontend dependencies
+      run: npm ci --prefix frontend
+    - name: Run ESLint
+      run: npm run lint --prefix frontend
+    - name: Build Next.js production bundle
+      env:
+        BACKEND_API_URL: https://api.example.com
+        NEXT_PUBLIC_SUPABASE_URL: https://mock-project.supabase.co
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_mock_key_for_ci
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY: 1x00000000000000000000AA
+      run: npm run build --prefix frontend
+
   test:
     name: Playwright Tests
     timeout-minutes: 60
