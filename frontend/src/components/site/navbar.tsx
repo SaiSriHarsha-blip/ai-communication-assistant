@@ -5,6 +5,7 @@
  */
 import { GitBranch, Sparkles } from "lucide-react";
 
+import { NavbarAuthControls } from "@/components/site/navbar-auth-controls";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { siteConfig } from "@/constants/site";
@@ -41,6 +42,7 @@ export function Navbar() {
 
         <div className="flex items-center gap-2">
           <ThemeToggle />
+          <NavbarAuthControls />
           <Button
             asChild
             size="icon"

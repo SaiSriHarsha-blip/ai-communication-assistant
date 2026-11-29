@@ -8,6 +8,7 @@ from google import genai
 from google.genai import types
 # pyrefly: ignore [missing-import]
 from google.genai.errors import APIError
+import httpx
 
 from app.config import settings
 from app.models.gemini_response import GeminiResponse
@@ -18,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 class GeminiServiceError(Exception):
     """Raised when Gemini service encounters an error."""
+
+
+class GeminiTimeoutError(GeminiServiceError):
+    """Raised when a Gemini API request exceeds the configured timeout."""
 
 
 class GeminiService(BaseLLM):
@@ -36,6 +41,7 @@ class GeminiService(BaseLLM):
         self,
         api_key: str | None = None,
         model_name: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> None:
         key = api_key or (
             settings.GEMINI_API_KEY.get_secret_value()
@@ -51,13 +57,26 @@ class GeminiService(BaseLLM):
         self.model_name = (
             model_name or settings.GEMINI_MODEL or self.DEFAULT_MODEL
         )
+        self.timeout_seconds = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else settings.GEMINI_TIMEOUT_SECONDS
+        )
+        if self.timeout_seconds <= 0:
+            raise GeminiServiceError("Gemini timeout must be positive.")
+
+        timeout_ms = max(1, int(round(self.timeout_seconds * 1000)))
 
         try:
-            self.client = genai.Client(api_key=key)
+            self.client = genai.Client(
+                api_key=key,
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
 
             logger.info(
-                "Gemini initialized successfully (%s)",
+                "Gemini initialized successfully (%s, timeout=%.1fs)",
                 self.model_name,
+                self.timeout_seconds,
             )
 
         except Exception as exc:
@@ -111,6 +130,16 @@ class GeminiService(BaseLLM):
             logger.info("Gemini structured generation successful.")
 
             return parsed
+
+        except (httpx.TimeoutException, TimeoutError) as exc:
+            logger.warning(
+                "Gemini request timed out after %.1fs.",
+                self.timeout_seconds,
+            )
+
+            raise GeminiTimeoutError(
+                "AI generation service timed out. Please try again."
+            ) from exc
 
         except APIError as exc:
             logger.exception("Gemini API Error")
