@@ -37,8 +37,12 @@ async function waitForInteractiveForm(page: Page) {
   const additionalContextButton = page.getByRole('button', {
     name: /Additional Context/,
   });
-  await additionalContextButton.click();
-  await expect(page.getByLabel('Language')).toBeVisible();
+  await expect(async () => {
+    if (!(await page.getByLabel('Language').isVisible())) {
+      await additionalContextButton.click();
+    }
+    await expect(page.getByLabel('Language')).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 15000 });
   await additionalContextButton.click();
   await expect(page.getByLabel('Language')).toBeHidden();
 }
@@ -50,6 +54,32 @@ async function fillRawMessage(page: Page, message: string) {
 }
 
 test.describe('MessagePilot Message Generation', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route(
+      'https://challenges.cloudflare.com/turnstile/v0/api.js*',
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/javascript',
+          body: 'window.turnstile = { render: function() { return "mock"; }, reset: function() {}, remove: function() {} };',
+        });
+      }
+    );
+    await page.route('**/api/v1/me/quota', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          role: 'guest',
+          limit: 5,
+          used: 0,
+          remaining: 5,
+          reset_at: '2026-11-30T00:00:00Z',
+        }),
+      });
+    });
+  });
+
   test('should show client-side validation error for short message without calling API', async ({
     page,
   }) => {

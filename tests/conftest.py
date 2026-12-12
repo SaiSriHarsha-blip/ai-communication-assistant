@@ -18,6 +18,7 @@ from app.agents.context_builder import ContextBuilder
 from app.agents.intent_detector import IntentDetector
 from app.agents.prompt_router import PromptRouter
 from app.api.message import get_communication_agent
+from app.core.auth import AuthPrincipal, get_current_principal
 from app.core.rate_limiter import limiter
 from app.main import app
 from app.models.gemini_response import GeminiResponse
@@ -25,6 +26,7 @@ from app.models.message import MessageVariant
 from app.services.base_llm import BaseLLM
 from app.services.message_generation_service import MessageGenerationService
 from app.services.prompt_renderer import PromptRenderer
+from app.services.quota_service import QuotaStatus, get_quota_service
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROMPTS_DIR = BASE_DIR / "app" / "prompts"
@@ -176,26 +178,67 @@ def mock_communication_agent(mock_llm: MockLLM) -> CommunicationAgent:
     )
 
 
+class MockQuotaService:
+    """In-memory QuotaService stub for existing message-generation tests."""
+
+    def consume_quota(
+        self, principal: AuthPrincipal, client_ip: str
+    ) -> QuotaStatus:
+        return QuotaStatus(
+            role=principal.role,
+            limit=50,
+            used=1,
+            remaining=49,
+            reset_at="2026-11-30T00:00:00Z",
+            retry_after=3600,
+        )
+
+    def get_quota_status(
+        self, principal: AuthPrincipal, client_ip: str
+    ) -> QuotaStatus:
+        return QuotaStatus(
+            role=principal.role,
+            limit=50,
+            used=0,
+            remaining=50,
+            reset_at="2026-11-30T00:00:00Z",
+            retry_after=3600,
+        )
+
+
 @pytest.fixture
 def client(
     mock_communication_agent: CommunicationAgent,
 ) -> Generator[TestClient, None, None]:
     """
-    FastAPI TestClient with get_communication_agent dependency overridden
-    to use mock_communication_agent. Ensures clean dependency override teardown.
+    FastAPI TestClient with get_communication_agent, get_current_principal,
+    and get_quota_service overridden for isolated API tests.
     """
-    original_override = app.dependency_overrides.get(get_communication_agent)
+    original_agent = app.dependency_overrides.get(get_communication_agent)
+    original_principal = app.dependency_overrides.get(get_current_principal)
+    original_quota = app.dependency_overrides.get(get_quota_service)
+
+    mock_quota = MockQuotaService()
     app.dependency_overrides[get_communication_agent] = (
         lambda: mock_communication_agent
     )
+    app.dependency_overrides[get_current_principal] = lambda: AuthPrincipal(
+        principal_id="test-registered-user", role="registered"
+    )
+    app.dependency_overrides[get_quota_service] = lambda: mock_quota
 
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
 
-    if original_override is not None:
-        app.dependency_overrides[get_communication_agent] = original_override
-    else:
-        app.dependency_overrides.pop(get_communication_agent, None)
+    for dep, orig in (
+        (get_communication_agent, original_agent),
+        (get_current_principal, original_principal),
+        (get_quota_service, original_quota),
+    ):
+        if orig is not None:
+            app.dependency_overrides[dep] = orig
+        else:
+            app.dependency_overrides.pop(dep, None)
 
 
 @pytest.fixture(autouse=True)

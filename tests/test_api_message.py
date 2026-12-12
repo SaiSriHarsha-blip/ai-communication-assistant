@@ -21,12 +21,14 @@ import pytest
 
 from app.api.message import get_communication_agent
 from app.config import Settings, settings
+from app.core.auth import AuthPrincipal, get_current_principal
 from app.core.rate_limiter import limiter
 from app.main import app
 from app.models.context import MessageContext
 from app.models.message import MessageResponse, MessageVariant
 from app.services.llm_factory import LLMFactory
-from tests.conftest import MockLLM
+from app.services.quota_service import get_quota_service
+from tests.conftest import MockLLM, MockQuotaService
 
 
 # ---------------------------------------------------------------------------
@@ -62,6 +64,74 @@ class TestHealthEndpoint:
         assert "secret" not in raw_text
         assert "password" not in raw_text
         assert "token" not in raw_text
+
+    def test_ready_endpoint_returns_200_in_development_without_external_calls(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, mocker: Any
+    ) -> None:
+        monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+        mock_httpx = mocker.patch("httpx.Client")
+        mock_genai = mocker.patch("google.genai.Client")
+
+        response = client.get("/ready")
+        assert response.status_code == 200
+        assert response.json()["status"] == "ready"
+        mock_httpx.assert_not_called()
+        mock_genai.assert_not_called()
+
+    def test_ready_endpoint_returns_503_when_production_config_incomplete(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pydantic import SecretStr
+
+        monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr(""))
+
+        response = client.get("/ready")
+        assert response.status_code == 503
+        assert response.json() == {"status": "not_ready"}
+        raw_text = response.text.lower()
+        assert "gemini_api_key" not in raw_text
+        assert "secret" not in raw_text
+
+    def test_ready_endpoint_returns_200_when_production_config_valid(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pydantic import SecretStr
+
+        monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+        monkeypatch.setattr(
+            settings,
+            "GEMINI_API_KEY",
+            SecretStr("AIzaSyDummyProductionTestKey1234567890"),
+        )
+        monkeypatch.setattr(
+            settings,
+            "GUEST_TOKEN_SECRET",
+            SecretStr("9f86d081884c7d659a2feaa0c55ad015" * 2),
+        )
+        monkeypatch.setattr(
+            settings,
+            "IP_HASH_SECRET",
+            SecretStr("4b227777d4dd1fc61c6f884f48641d02" * 2),
+        )
+        monkeypatch.setattr(
+            settings,
+            "TURNSTILE_SECRET_KEY",
+            SecretStr("0x4AAAAAArealTurnstileSecret"),
+        )
+        monkeypatch.setattr(settings, "SUPABASE_URL", "https://demo.supabase.co")
+        monkeypatch.setattr(
+            settings,
+            "SUPABASE_SECRET_KEY",
+            SecretStr("sb_secret_test_prod_key_1234567890"),
+        )
+        monkeypatch.setattr(
+            settings, "TURNSTILE_ALLOWED_HOSTNAMES", "app.example.com"
+        )
+
+        response = client.get("/ready")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ready", "environment": "production"}
 
 
 # ---------------------------------------------------------------------------
@@ -416,6 +486,25 @@ class TestSecurityHeaders:
         assert response.status_code == 422
         self._assert_security_headers(response.headers)
 
+    def test_hsts_absent_in_development(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+        response = client.get("/health")
+        assert response.status_code == 200
+        assert "strict-transport-security" not in response.headers
+
+    def test_hsts_present_in_production_without_subdomains_or_preload(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+        response = client.get("/health")
+        assert response.status_code == 200
+        hsts = response.headers.get("strict-transport-security")
+        assert hsts == "max-age=31536000"
+        assert "includesubdomains" not in hsts.lower()
+        assert "preload" not in hsts.lower()
+
 
 # ---------------------------------------------------------------------------
 # G. Rate Limiting Tests
@@ -462,8 +551,13 @@ class TestRateLimiting:
         )
         assert blocked_resp.status_code == 429
         data = blocked_resp.json()
-        assert "error" in data
-        assert "rate limit exceeded" in data["error"].lower()
+        assert data == {
+            "success": False,
+            "error": "Rate limit exceeded. Please try again later.",
+        }
+        retry_after = blocked_resp.headers.get("retry-after")
+        assert retry_after is not None
+        assert int(retry_after) >= 1
 
     def test_rate_limiter_isolated_after_reset(
         self, client: TestClient, sample_valid_request_payload: dict[str, Any]
@@ -493,6 +587,10 @@ class TestExceptionHandling:
         )
 
         app.dependency_overrides[get_communication_agent] = lambda: mock_agent
+        app.dependency_overrides[get_current_principal] = lambda: AuthPrincipal(
+            principal_id="test-user-500", role="registered"
+        )
+        app.dependency_overrides[get_quota_service] = lambda: MockQuotaService()
 
         with TestClient(app, raise_server_exceptions=False) as failing_client:
             response = failing_client.post(
@@ -514,6 +612,8 @@ class TestExceptionHandling:
             assert "traceback" not in response.text.lower()
 
         app.dependency_overrides.pop(get_communication_agent, None)
+        app.dependency_overrides.pop(get_current_principal, None)
+        app.dependency_overrides.pop(get_quota_service, None)
 
 
 # ---------------------------------------------------------------------------
@@ -634,3 +734,69 @@ class TestDependencyProviderAndSettings:
         all_origins = custom_settings.get_all_allowed_origins()
         assert "http://first.com" in all_origins
         assert "http://second.com" in all_origins
+
+
+@pytest.mark.integration
+class TestSafeOperationalLogging:
+    """Regression tests ensuring sensitive message payloads are never logged."""
+
+    def test_generate_message_logs_only_safe_metadata(
+        self,
+        client: TestClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        sensitive_message = (
+            "Confidential HR salary discussion with Alice Smith about Q4 bonus"
+        )
+        payload = {
+            "message": sensitive_message,
+            "platform": "whatsapp",
+            "relationship": "manager",
+            "language": "english",
+            "tone": "professional",
+        }
+
+        with caplog.at_level("INFO", logger="app.api.message"):
+            response = client.post("/api/v1/generate-message", json=payload)
+
+        assert response.status_code == 200
+        log_output = caplog.text
+        assert "Confidential HR salary discussion" not in log_output
+        assert "Alice Smith" not in log_output
+        assert "manager" not in log_output
+        assert "request_id=" in log_output
+        assert "role=" in log_output
+        assert "platform=whatsapp" in log_output
+        assert f"message_length={len(sensitive_message)}" in log_output
+
+    def test_gemini_timeout_returns_504_with_safe_envelope(
+        self,
+        client: TestClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from app.services.gemini_service import GeminiTimeoutError
+
+        failing_agent = MagicMock()
+        failing_agent.process.side_effect = GeminiTimeoutError(
+            "AI generation service timed out. Please try again."
+        )
+        app.dependency_overrides[get_communication_agent] = lambda: failing_agent
+
+        sensitive_text = "Private salary negotiation details for Bob"
+        with caplog.at_level("WARNING", logger="app.api.message"):
+            response = client.post(
+                "/api/v1/generate-message",
+                json={
+                    "message": sensitive_text,
+                    "platform": "gmail",
+                    "relationship": "manager",
+                },
+            )
+
+        assert response.status_code == 504
+        data = response.json()
+        assert data == {
+            "success": False,
+            "error": "AI generation service timed out. Please try again.",
+        }
+        assert sensitive_text not in caplog.text

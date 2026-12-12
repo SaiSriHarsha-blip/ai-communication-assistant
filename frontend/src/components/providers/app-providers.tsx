@@ -7,6 +7,7 @@
 
 import { Toaster } from "sonner";
 
+import { AuthProvider } from "@/components/providers/auth-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 
 type AppProvidersProps = {
@@ -21,7 +22,7 @@ export function AppProviders({ children }: AppProvidersProps) {
       disableTransitionOnChange
       enableSystem
     >
-      {children}
+      <AuthProvider>{children}</AuthProvider>
       <Toaster richColors closeButton position="top-right" />
     </ThemeProvider>
   );
