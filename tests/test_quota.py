@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import threading
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import httpx
@@ -76,7 +77,8 @@ class InMemoryAtomicPostgresSimulator:
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self.reservations: dict[str, dict[str, Any]] = {}
         self.registered: dict[tuple[str, str], int] = {}
         self.guest: dict[tuple[str, str], int] = {}
         self.guest_ip: dict[tuple[str, str], int] = {}
@@ -85,6 +87,45 @@ class InMemoryAtomicPostgresSimulator:
     def rpc(self, fn_name: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         with self._lock:
             q_date = self.current_utc_date
+            if fn_name == "reserve_message_quota":
+                rid = params["p_reservation_id"]
+                if rid in self.reservations:
+                    raise AssertionError("Duplicate reservation")
+                role = params["p_role"]
+                principal = params["p_principal_id"]
+                ip_hash = params["p_ip_hash"]
+                if role == "registered":
+                    result = self.rpc("consume_registered_quota", {
+                        "p_user_id": principal, "p_limit": params["p_registered_limit"]
+                    })
+                else:
+                    result = self.rpc("consume_guest_quota", {
+                        "p_guest_id": principal, "p_ip_hash": ip_hash,
+                        "p_guest_limit": params["p_guest_limit"], "p_ip_limit": params["p_ip_limit"],
+                    })
+                if result[0]["allowed"]:
+                    self.reservations[rid] = {
+                        "role": role, "principal": principal, "ip_hash": ip_hash,
+                        "date": q_date, "state": "reserved",
+                    }
+                return result
+            if fn_name == "finish_message_quota":
+                res = self.reservations.get(params["p_reservation_id"])
+                if not res:
+                    return [{"state": "missing"}]
+                if res["state"] == "reserved":
+                    if params["p_refund"]:
+                        key = (res["principal"], res["date"])
+                        if res["role"] == "registered":
+                            self.registered[key] -= 1
+                        else:
+                            self.guest[key] -= 1
+                            self.guest_ip[(res["ip_hash"], res["date"])] -= 1
+                        res["state"] = "refunded"
+                    else:
+                        res["state"] = "completed"
+                return [{"state": res["state"]}]
+
             if fn_name == "consume_registered_quota":
                 key = (params["p_user_id"], q_date)
                 limit = int(params["p_limit"])
@@ -949,3 +990,87 @@ class TestMigrationSQLSecurityInvariants:
         assert "ELSIF v_ip_lock_key < v_guest_lock_key THEN" in sql
         assert "(NOW() AT TIME ZONE 'UTC')::DATE" in sql
 
+
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("role", ["registered", "guest"])
+@pytest.mark.parametrize("timeout", [True, False])
+def test_failed_generation_refunds_daily_quota(
+    role, timeout, mocker, mock_communication_agent, mock_llm
+):
+    from app.services.gemini_service import GeminiTimeoutError
+
+    sim = InMemoryAtomicPostgresSimulator()
+    _patch_httpx_rpc(mocker, sim)
+    principal = AuthPrincipal(principal_id="test-refund-user", role=role)
+    app.dependency_overrides[get_current_principal] = lambda: principal
+    app.dependency_overrides[get_communication_agent] = lambda: mock_communication_agent
+    mock_llm.set_failure(GeminiTimeoutError("Timed out") if timeout else RuntimeError("AI failure"))
+    payload = {"message": "Please review the meeting agenda.", "platform": "gmail",
+               "relationship": "manager"}
+    try:
+        with TestClient(app) as client:
+            failed = client.post("/api/v1/generate-message", json=payload)
+            assert failed.status_code == (504 if timeout else 500)
+            assert client.get("/api/v1/me/quota").json()["used"] == 0
+            assert len(sim.reservations) == 1
+            assert next(iter(sim.reservations.values()))["state"] == "refunded"
+            if role == "guest":
+                assert list(sim.guest_ip.values()) == [0]
+            mock_llm.reset_state()
+            assert client.post("/api/v1/generate-message", json=payload).status_code == 200
+            assert client.get("/api/v1/me/quota").json()["used"] == 1
+            assert sorted(r["state"] for r in sim.reservations.values()) == ["completed", "refunded"]
+    finally:
+        app.dependency_overrides.pop(get_current_principal, None)
+        app.dependency_overrides.pop(get_communication_agent, None)
+
+
+@pytest.mark.unit
+def test_same_refund_repeated_and_concurrent_does_not_decrement_other_charge(mocker):
+    sim = InMemoryAtomicPostgresSimulator()
+    _patch_httpx_rpc(mocker, sim)
+    service = QuotaService()
+    principal = AuthPrincipal(principal_id="guest-refund", role="guest")
+    first, second = str(uuid4()), str(uuid4())
+    service.consume_quota(principal, "192.0.2.10", reservation_id=first)
+    service.consume_quota(principal, "192.0.2.10", reservation_id=second)
+    service.finish_quota(second, refund=False)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda _: service.finish_quota(first, refund=True), range(16)))
+    assert service.get_quota_status(principal, "192.0.2.10").used == 1
+    assert list(sim.guest_ip.values()) == [1]
+    with pytest.raises(QuotaServiceUnavailableError):
+        service.finish_quota(second, refund=True)
+    assert service.get_quota_status(principal, "192.0.2.10").used == 1
+
+
+@pytest.mark.unit
+def test_refund_uses_original_utc_date_and_ip(mocker):
+    sim = InMemoryAtomicPostgresSimulator()
+    _patch_httpx_rpc(mocker, sim)
+    service = QuotaService()
+    principal = AuthPrincipal(principal_id="guest-midnight", role="guest")
+    reservation_id = str(uuid4())
+    sim.current_utc_date = "2026-12-28"
+    service.consume_quota(principal, "192.0.2.10", reservation_id=reservation_id)
+    sim.current_utc_date = "2026-12-29"
+    service.consume_quota(principal, "192.0.2.11", reservation_id=str(uuid4()))
+    service.finish_quota(reservation_id, refund=True)
+    assert sim.guest[("guest-midnight", "2026-12-28")] == 0
+    assert sim.guest[("guest-midnight", "2026-12-29")] == 1
+    assert sim.guest_ip[(hash_client_ip("192.0.2.10"), "2026-12-28")] == 0
+    assert sim.guest_ip[(hash_client_ip("192.0.2.11"), "2026-12-29")] == 1
+
+
+@pytest.mark.unit
+def test_settlement_retry_is_safe_after_response_loss(mocker):
+    service = QuotaService()
+    mocked_rpc = mocker.patch.object(service, "_call_rpc", side_effect=[
+        QuotaServiceUnavailableError("Timed out"), {"state": "refunded"}
+    ])
+    reservation_id = str(uuid4())
+    service.finish_quota(reservation_id, refund=True)
+    assert mocked_rpc.call_count == 2
+    assert mocked_rpc.call_args_list[0] == mocked_rpc.call_args_list[1]

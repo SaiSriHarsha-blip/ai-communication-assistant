@@ -185,7 +185,7 @@ class MockQuotaService:
     """In-memory QuotaService stub for existing message-generation tests."""
 
     def consume_quota(
-        self, principal: AuthPrincipal, client_ip: str
+        self, principal: AuthPrincipal, client_ip: str, *, reservation_id: str | None = None
     ) -> QuotaStatus:
         return QuotaStatus(
             role=principal.role,
@@ -195,6 +195,9 @@ class MockQuotaService:
             reset_at="2026-11-30T00:00:00Z",
             retry_after=3600,
         )
+
+    def finish_quota(self, reservation_id: str, *, refund: bool) -> None:
+        pass
 
     def get_quota_status(
         self, principal: AuthPrincipal, client_ip: str
@@ -296,4 +299,5 @@ def sample_custom_variants() -> list[MessageVariant]:
         MessageVariant(style="Casual", text="Custom casual response."),
         MessageVariant(style="Direct", text="Custom direct response."),
     ]
+
 

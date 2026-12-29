@@ -808,3 +808,37 @@ class TestSafeOperationalLogging:
         }
         assert sensitive_text not in caplog.text
 
+
+
+
+@pytest.mark.integration
+def test_settlement_failure_preserves_original_generation_error(client, mock_llm, mocker):
+    from app.services.gemini_service import GeminiTimeoutError
+    from app.services.quota_service import QuotaServiceUnavailableError
+
+    quota = app.dependency_overrides[get_quota_service]()
+    settle = mocker.patch.object(quota, "finish_quota",
+                                side_effect=QuotaServiceUnavailableError("DB unavailable"))
+    mock_llm.set_failure(GeminiTimeoutError("AI timed out"))
+    response = client.post("/api/v1/generate-message", json={
+        "message": "Please review the meeting agenda.", "platform": "gmail",
+        "relationship": "manager",
+    })
+    assert response.status_code == 504
+    assert settle.call_args.kwargs == {"refund": True}
+
+
+@pytest.mark.integration
+def test_completion_failure_does_not_discard_successful_generation(client, mocker):
+    from app.services.quota_service import QuotaServiceUnavailableError
+
+    quota = app.dependency_overrides[get_quota_service]()
+    settle = mocker.patch.object(quota, "finish_quota",
+                                side_effect=QuotaServiceUnavailableError("DB unavailable"))
+    response = client.post("/api/v1/generate-message", json={
+        "message": "Please review the meeting agenda.", "platform": "gmail",
+        "relationship": "manager",
+    })
+    assert response.status_code == 200
+    assert len(response.json()["messages"]) == 3
+    assert settle.call_args.kwargs == {"refund": False}
