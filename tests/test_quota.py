@@ -26,6 +26,7 @@ from app.core.auth import (
 )
 from app.main import app
 from app.models.enums import Language, Platform, Relationship, Tone
+from app.models.context import MessageContext
 from app.models.message import MessageRequest, MessageResponse, MessageVariant
 from app.services.quota_service import (
     QuotaExceededError,
@@ -772,7 +773,11 @@ class TestProtectedGenerateMessageAndQuotaAPI:
         guest_token, guest_id, _ = create_guest_token("guest-e2e-safe")
 
         mock_agent = MagicMock()
-        mock_agent.process.return_value = MessageResponse(
+        mock_agent.prepare_context.return_value = MessageContext(
+            platform=Platform.LINKEDIN, relationship=Relationship.MANAGER,
+            language=Language.ENGLISH, tone=Tone.RESPECTFUL,
+        )
+        mock_agent.generate_from_context.return_value = MessageResponse(
             original_message="Could we reschedule our 1:1 to tomorrow?",
             messages=[
                 MessageVariant(
@@ -809,7 +814,7 @@ class TestProtectedGenerateMessageAndQuotaAPI:
                 client.cookies.set(GUEST_COOKIE_NAME, "invalid.guest.jwt")
                 invalid_resp = client.post("/api/v1/generate-message", json=payload)
                 assert invalid_resp.status_code == 401
-                mock_agent.process.assert_not_called()
+                mock_agent.generate_from_context.assert_not_called()
 
                 # 2. Valid guest JWT passes auth, reserves mocked quota, and calls mocked agent
                 client.cookies.set(GUEST_COOKIE_NAME, guest_token)
@@ -820,8 +825,8 @@ class TestProtectedGenerateMessageAndQuotaAPI:
                 assert data["detected_platform"] == "linkedin"
                 assert data["detected_relationship"] == "manager"
 
-                mock_agent.process.assert_called_once()
-                passed_request = mock_agent.process.call_args.args[0]
+                mock_agent.generate_from_context.assert_called_once()
+                passed_request = mock_agent.generate_from_context.call_args.args[0]
                 assert isinstance(passed_request, MessageRequest)
                 assert passed_request.message == payload["message"]
                 assert passed_request.platform == Platform.LINKEDIN
@@ -836,7 +841,7 @@ class TestProtectedGenerateMessageAndQuotaAPI:
                 blocked_resp = client.post("/api/v1/generate-message", json=payload)
                 assert blocked_resp.status_code == 429
                 assert int(blocked_resp.headers.get("retry-after", "0")) > 0
-                assert mock_agent.process.call_count == 1
+                assert mock_agent.generate_from_context.call_count == 1
         finally:
             app.dependency_overrides.pop(get_communication_agent, None)
 
@@ -943,3 +948,4 @@ class TestMigrationSQLSecurityInvariants:
         assert "IF v_guest_lock_key < v_ip_lock_key THEN" in sql
         assert "ELSIF v_ip_lock_key < v_guest_lock_key THEN" in sql
         assert "(NOW() AT TIME ZONE 'UTC')::DATE" in sql
+

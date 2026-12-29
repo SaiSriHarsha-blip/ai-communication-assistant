@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { mockBootstrap } from './mock-bootstrap';
 
 const MOCK_ACCESS_TOKEN = 'mock.supabase.access.jwt.token';
 const MOCK_REFRESH_TOKEN = 'mock-refresh-token';
@@ -68,6 +69,9 @@ async function fillFieldSafely(
 }
 
 test.describe('MessagePilot Frontend Authentication', () => {
+  test.beforeEach(async ({ page }) => {
+    await mockBootstrap(page);
+  });
   test('should login, persist session across reload, send Bearer token to API, and logout', async ({
     page,
   }) => {
@@ -170,3 +174,4 @@ test.describe('MessagePilot Frontend Authentication', () => {
     ).toBeVisible();
   });
 });
+

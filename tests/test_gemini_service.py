@@ -243,10 +243,25 @@ def test_base_llm_abstract_method_raises_not_implemented() -> None:
             self,
             prompt: str,
             temperature: float = 0.3,
-            max_output_tokens: int = 512,
+            max_output_tokens: int = 1024,
+            *,
+            system_instruction: str | None = None,
         ) -> GeminiResponse:
             return super().generate(prompt, temperature, max_output_tokens)
 
     instance = ConcreteLLM()
     with pytest.raises(NotImplementedError):
         instance.generate("test prompt")
+
+
+
+@pytest.mark.unit
+def test_system_instruction_is_separate_from_message(mock_genai_client):
+    service = GeminiService(api_key="test-only-key")
+    mock_genai_client.models.generate_content.return_value.parsed = GeminiResponse(
+        messages=[MessageVariant(style="Short", text="Example reply")]
+    )
+    service.generate(prompt="Example raw message", system_instruction="Trusted instructions")
+    kwargs = mock_genai_client.models.generate_content.call_args.kwargs
+    assert kwargs["contents"] == "Example raw message"
+    assert kwargs["config"].system_instruction == "Trusted instructions"

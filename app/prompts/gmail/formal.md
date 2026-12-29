@@ -8,9 +8,13 @@ Generate three professional email versions.
 
 # CONTEXT
 
+Platform: {{ platform }}
+
 Relationship: {{ relationship }}
 
 Language: {{ language }}
+
+Tone: {{ tone }}
 
 Purpose: {{ purpose }}
 

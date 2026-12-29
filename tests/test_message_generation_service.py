@@ -94,10 +94,12 @@ class TestMessageGenerationServiceSuccessfulGeneration:
 
         last_prompt = mock_llm.last_prompt
         assert last_prompt is not None
-        assert "Platform: gmail" in last_prompt
-        assert "Relationship: manager" in last_prompt
-        assert "Tone: casual" in last_prompt
-        assert message in last_prompt
+        assert last_prompt == message
+        instructions = mock_llm.calls[-1]["system_instruction"]
+        assert "Platform: gmail" in instructions
+        assert "Relationship: manager" in instructions
+        assert "Tone: casual" in instructions
+        assert message not in instructions
 
     def test_returns_custom_variants_when_configured(
         self,
@@ -178,3 +180,18 @@ class TestMessageGenerationServiceErrorHandling:
             generation_service.generate(
                 "Important message", {"platform": "whatsapp"}
             )
+
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("template_path", sorted(PROMPTS_DIR.rglob("*.md")))
+def test_all_templates_render_user_selected_context(template_path, prompt_renderer):
+    context = {
+        "platform": "example-platform", "relationship": "manager",
+        "language": "telugu", "tone": "respectful", "purpose": "leave_request",
+        "message": "Example input text.",
+    }
+    rendered = prompt_renderer.render(template_path.read_text(encoding="utf-8"), context)
+    for field in ("platform", "relationship", "language", "tone", "purpose"):
+        assert f"{field.capitalize()}: {context[field]}" in rendered
+    assert context["message"] in rendered

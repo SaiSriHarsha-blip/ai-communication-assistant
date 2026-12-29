@@ -111,6 +111,10 @@ def generate_message(
                 detail="Potential prompt injection detected. Request rejected.",
             )
 
+        context = communication_agent.prepare_context(message_request)
+        if context.needs_clarification:
+            return context
+
         client_ip = resolve_client_ip(request)
         try:
             quota_service.consume_quota(principal, client_ip)
@@ -126,7 +130,7 @@ def generate_message(
                 detail=str(exc),
             ) from exc
 
-        response = communication_agent.process(message_request)
+        response = communication_agent.generate_from_context(message_request, context)
 
         logger.info(
             "Workflow completed successfully | request_id=%s role=%s",

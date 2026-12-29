@@ -21,7 +21,9 @@ class DummyProvider(BaseLLM):
         self,
         prompt: str,
         temperature: float = 0.3,
-        max_output_tokens: int = 512,
+        max_output_tokens: int = 1024,
+        *,
+        system_instruction: str | None = None,
     ) -> GeminiResponse:
         return GeminiResponse(messages=[])
 
@@ -91,3 +93,4 @@ class TestLLMFactory:
         instance = LLMFactory.get_provider("dummy")
         assert isinstance(instance, DummyProvider)
         assert isinstance(instance, BaseLLM)
+

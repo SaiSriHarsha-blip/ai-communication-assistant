@@ -256,8 +256,10 @@ class TestClarificationFlow:
         assert mock_llm.call_count == 0
 
     def test_clarified_resubmission_completes_generation_workflow(
-        self, client: TestClient, mock_llm: MockLLM
+        self, client: TestClient, mock_llm: MockLLM, mocker: Any
     ) -> None:
+        quota = app.dependency_overrides[get_quota_service]()
+        consume = mocker.spy(quota, "consume_quota")
         # Step 1: Initial vague message
         initial_payload = {
             "message": "Can we meet tomorrow at 10 AM to discuss?"
@@ -266,6 +268,7 @@ class TestClarificationFlow:
         assert r1.status_code == 200
         assert r1.json()["needs_clarification"] is True
         assert mock_llm.call_count == 0
+        consume.assert_not_called()
 
         # Step 2: Resubmit with clarified fields
         clarified_payload = {
@@ -284,6 +287,7 @@ class TestClarificationFlow:
         assert data2["detected_platform"] == "gmail"
         assert data2["detected_relationship"] == "colleague"
         assert mock_llm.call_count == 1
+        consume.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -582,7 +586,7 @@ class TestExceptionHandling:
         self, mocker: Any
     ) -> None:
         mock_agent = MagicMock()
-        mock_agent.process.side_effect = RuntimeError(
+        mock_agent.prepare_context.side_effect = RuntimeError(
             "Sensitive internal database or service connection string leaked"
         )
 
@@ -777,7 +781,10 @@ class TestSafeOperationalLogging:
         from app.services.gemini_service import GeminiTimeoutError
 
         failing_agent = MagicMock()
-        failing_agent.process.side_effect = GeminiTimeoutError(
+        failing_agent.prepare_context.return_value = MessageContext(
+            platform='gmail', relationship='manager', language='english', tone='professional'
+        )
+        failing_agent.generate_from_context.side_effect = GeminiTimeoutError(
             "AI generation service timed out. Please try again."
         )
         app.dependency_overrides[get_communication_agent] = lambda: failing_agent
@@ -800,3 +807,4 @@ class TestSafeOperationalLogging:
             "error": "AI generation service timed out. Please try again.",
         }
         assert sensitive_text not in caplog.text
+

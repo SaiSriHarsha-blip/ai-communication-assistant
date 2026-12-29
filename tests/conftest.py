@@ -118,7 +118,9 @@ class MockLLM(BaseLLM):
         self,
         prompt: str,
         temperature: float = 0.3,
-        max_output_tokens: int = 512,
+        max_output_tokens: int = 1024,
+        *,
+        system_instruction: str | None = None,
     ) -> GeminiResponse:
         """
         Record invocation and return deterministic structured response.
@@ -127,6 +129,7 @@ class MockLLM(BaseLLM):
         self.calls.append(
             {
                 "prompt": prompt,
+                "system_instruction": system_instruction,
                 "temperature": temperature,
                 "max_output_tokens": max_output_tokens,
             }
@@ -293,3 +296,4 @@ def sample_custom_variants() -> list[MessageVariant]:
         MessageVariant(style="Casual", text="Custom casual response."),
         MessageVariant(style="Direct", text="Custom direct response."),
     ]
+

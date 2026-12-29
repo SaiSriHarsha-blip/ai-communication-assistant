@@ -45,6 +45,7 @@ Thumbs.db
 # Coverage
 # ==========================================
 .coverage
+coverage.xml
 htmlcov/
 
 # ==========================================
@@ -60,3 +61,4 @@ node_modules/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+

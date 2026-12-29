@@ -15,7 +15,6 @@ class ContextBuilder:
     It also determines whether clarification is required
     before invoking the LLM.
     """
-    logger.info("Context Builder started.")    
     RELATIONSHIP_CONFIDENCE_THRESHOLD = 0.8
 
     CLARIFICATION_QUESTIONS = {
@@ -52,6 +51,7 @@ class ContextBuilder:
             }
         """
 
+        logger.info("Context Builder started.")
         context = {
             "platform": request.platform or detected.get("platform"),
             "relationship": request.relationship or detected.get("relationship"),
@@ -71,7 +71,10 @@ class ContextBuilder:
 
         if (
             context["relationship"] is None
-            or relationship_confidence < self.RELATIONSHIP_CONFIDENCE_THRESHOLD
+            or (
+                request.relationship is None
+                and relationship_confidence < self.RELATIONSHIP_CONFIDENCE_THRESHOLD
+            )
         ):
             missing_fields.append("relationship")
 
