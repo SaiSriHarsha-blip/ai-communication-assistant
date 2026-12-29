@@ -1,6 +1,10 @@
 import { test, expect } from '@playwright/test';
+import { mockBootstrap } from './mock-bootstrap';
 
 test.describe('MessagePilot Homepage', () => {
+  test.beforeEach(async ({ page }) => {
+    await mockBootstrap(page);
+  });
   test('should load the homepage successfully', async ({ page }) => {
     await page.goto('/');
 
@@ -39,3 +43,4 @@ test.describe('MessagePilot Homepage', () => {
     await expect(page.getByLabel('Language')).toBeVisible();
   });
 });
+

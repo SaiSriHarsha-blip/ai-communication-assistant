@@ -33,6 +33,40 @@ jobs:
           htmlcov/
         retention-days: 30
 
+  quota-postgres:
+    name: Quota PostgreSQL Integration
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-test-only
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+    - uses: actions/checkout@v7
+    - name: Capture disposable database container
+      env:
+        CONTAINER_ID: ${{ job.services.postgres.id }}
+      run: echo "POSTGRES_CONTAINER=$CONTAINER_ID" >> "$GITHUB_ENV"
+    - name: Apply migrations to disposable database
+      run: |
+        docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
+        CREATE ROLE anon NOLOGIN;
+        CREATE ROLE authenticated NOLOGIN;
+        CREATE ROLE service_role NOLOGIN BYPASSRLS;
+        SQL
+        docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < supabase/migrations/20261129000000_create_quota_tables.sql
+        docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < supabase/migrations/20261229000000_add_message_quota_reservations.sql
+    - name: Transaction and privilege checks
+      run: docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < supabase/verification/test_quota_reservations.sql
+    - name: Concurrent reservations and refunds
+      run: python3 supabase/verification/test_quota_concurrency.py
+
   frontend-build:
     name: Frontend Lint & Build
     timeout-minutes: 30
@@ -85,3 +119,4 @@ jobs:
         name: playwright-report
         path: playwright-report/
         retention-days: 30
+

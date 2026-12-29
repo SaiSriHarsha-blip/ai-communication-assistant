@@ -91,6 +91,8 @@ class GeminiService(BaseLLM):
         prompt: str,
         temperature: float = 0.3,
         max_output_tokens: int = 1024,
+        *,
+        system_instruction: str | None = None,
     ) -> GeminiResponse:
         """
         Generate structured response using Gemini.
@@ -110,6 +112,7 @@ class GeminiService(BaseLLM):
                 config=types.GenerateContentConfig(
                     temperature=temperature,
                     max_output_tokens=max_output_tokens,
+                    system_instruction=system_instruction,
                     response_mime_type="application/json",
                     response_schema=GeminiResponse,
                 ),

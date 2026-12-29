@@ -118,7 +118,9 @@ class MockLLM(BaseLLM):
         self,
         prompt: str,
         temperature: float = 0.3,
-        max_output_tokens: int = 512,
+        max_output_tokens: int = 1024,
+        *,
+        system_instruction: str | None = None,
     ) -> GeminiResponse:
         """
         Record invocation and return deterministic structured response.
@@ -127,6 +129,7 @@ class MockLLM(BaseLLM):
         self.calls.append(
             {
                 "prompt": prompt,
+                "system_instruction": system_instruction,
                 "temperature": temperature,
                 "max_output_tokens": max_output_tokens,
             }
@@ -182,7 +185,7 @@ class MockQuotaService:
     """In-memory QuotaService stub for existing message-generation tests."""
 
     def consume_quota(
-        self, principal: AuthPrincipal, client_ip: str
+        self, principal: AuthPrincipal, client_ip: str, *, reservation_id: str | None = None
     ) -> QuotaStatus:
         return QuotaStatus(
             role=principal.role,
@@ -192,6 +195,9 @@ class MockQuotaService:
             reset_at="2026-11-30T00:00:00Z",
             retry_after=3600,
         )
+
+    def finish_quota(self, reservation_id: str, *, refund: bool) -> None:
+        pass
 
     def get_quota_status(
         self, principal: AuthPrincipal, client_ip: str
@@ -293,3 +299,5 @@ def sample_custom_variants() -> list[MessageVariant]:
         MessageVariant(style="Casual", text="Custom casual response."),
         MessageVariant(style="Direct", text="Custom direct response."),
     ]
+
+

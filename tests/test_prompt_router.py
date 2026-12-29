@@ -273,3 +273,16 @@ class TestPromptRouterFallbackHierarchy:
         })
 
         assert prompt == "SECOND CANDIDATE FALLBACK"
+
+
+
+@pytest.mark.unit
+def test_enum_values_route_to_platform_specific_template(router):
+    from app.models.enums import Platform, Relationship, Tone
+
+    prompt = router.get_prompt({
+        "platform": Platform.GMAIL,
+        "relationship": Relationship.MANAGER,
+        "tone": Tone.CASUAL,
+    })
+    assert "expert email writing assistant specializing in casual" in prompt

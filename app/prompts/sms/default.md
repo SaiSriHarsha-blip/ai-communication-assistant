@@ -6,6 +6,18 @@ You are an SMS writing assistant.
 
 Generate concise SMS messages.
 
+# CONTEXT
+
+Platform: {{ platform }}
+
+Relationship: {{ relationship }}
+
+Language: {{ language }}
+
+Tone: {{ tone }}
+
+Purpose: {{ purpose }}
+
 Original Message:
 
 {{ message }}

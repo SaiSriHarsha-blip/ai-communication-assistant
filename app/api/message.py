@@ -111,9 +111,16 @@ def generate_message(
                 detail="Potential prompt injection detected. Request rejected.",
             )
 
+        context = communication_agent.prepare_context(message_request)
+        if context.needs_clarification:
+            return context
+
         client_ip = resolve_client_ip(request)
+        reservation_id = str(uuid4())
         try:
-            quota_service.consume_quota(principal, client_ip)
+            quota_service.consume_quota(
+                principal, client_ip, reservation_id=reservation_id
+            )
         except QuotaExceededError as exc:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -126,7 +133,29 @@ def generate_message(
                 detail=str(exc),
             ) from exc
 
-        response = communication_agent.process(message_request)
+        try:
+            response = communication_agent.generate_from_context(message_request, context)
+        except Exception:
+            # Preserve the original generation error, even if the database is
+            # unavailable. Settlement retries cannot decrement another request.
+            try:
+                quota_service.finish_quota(reservation_id, refund=True)
+            except QuotaServiceUnavailableError:
+                logger.error(
+                    "Quota refund could not be confirmed | reservation_id=%s request_id=%s",
+                    reservation_id, request_id,
+                )
+            raise
+
+        # The response was generated successfully. Do not refund a completed
+        # generation or turn successful output into an error if settlement fails.
+        try:
+            quota_service.finish_quota(reservation_id, refund=False)
+        except QuotaServiceUnavailableError:
+            logger.error(
+                "Quota completion could not be confirmed | reservation_id=%s request_id=%s",
+                reservation_id, request_id,
+            )
 
         logger.info(
             "Workflow completed successfully | request_id=%s role=%s",
@@ -162,3 +191,4 @@ def generate_message(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Internal server error.",
         )
+

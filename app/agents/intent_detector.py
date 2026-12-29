@@ -92,10 +92,15 @@ class IntentDetector:
     def _detect_relationship(self, text: str) -> tuple[Relationship | None, float]:
         """Infer relationship and confidence."""
 
-        for relationship, keywords in self.RELATIONSHIP_KEYWORDS.items():
-            if self._contains_keyword(text, keywords):
-                return relationship, 0.95
+        matches = [
+            relationship
+            for relationship, keywords in self.RELATIONSHIP_KEYWORDS.items()
+            if self._contains_keyword(text, keywords)
+        ]
+        if len(matches) == 1:
+            return matches[0], 0.95
 
+        # Multiple recipient types are ambiguous; request clarification.
         return None, 0.30
 
     def _detect_tone(self, text: str) -> tuple[Tone, float]:

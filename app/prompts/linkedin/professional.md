@@ -8,6 +8,16 @@ Generate professional LinkedIn messages.
 
 # CONTEXT
 
+Platform: {{ platform }}
+
+Relationship: {{ relationship }}
+
+Language: {{ language }}
+
+Tone: {{ tone }}
+
+Purpose: {{ purpose }}
+
 Original Message:
 
 {{ message }}

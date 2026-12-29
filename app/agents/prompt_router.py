@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from enum import Enum
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +44,12 @@ class PromptRouter:
         Returns:
             str: The loaded markdown prompt template.
         """
-        platform = str(context.get("platform", "default")).lower()
-        relationship = str(context.get("relationship", "default")).lower()
-        tone = str(context.get("tone", "default")).lower()
+        def normalized(value: object) -> str:
+            return str(value.value if isinstance(value, Enum) else value).lower()
+
+        platform = normalized(context.get("platform", "default"))
+        relationship = normalized(context.get("relationship", "default"))
+        tone = normalized(context.get("tone", "default"))
 
         platform_dir = self.prompts_dir / platform
         platform_default = self._get_platform_default(platform)
@@ -78,3 +82,4 @@ class PromptRouter:
             "Draft a well-crafted message matching the user's intent, "
             "adhering strictly to the requested platform conventions and tone."
         )
+

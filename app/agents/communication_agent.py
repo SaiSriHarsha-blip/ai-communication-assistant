@@ -2,16 +2,9 @@ import logging
 
 from app.agents.context_builder import ContextBuilder
 from app.agents.intent_detector import IntentDetector
-
 from app.models.context import MessageContext
-from app.models.message import (
-    MessageRequest,
-    MessageResponse,
-)
-
-from app.services.message_generation_service import (
-    MessageGenerationService,
-)
+from app.models.message import MessageRequest, MessageResponse
+from app.services.message_generation_service import MessageGenerationService
 
 logger = logging.getLogger(__name__)
 
@@ -21,16 +14,7 @@ class CommunicationAgentError(Exception):
 
 
 class CommunicationAgent:
-    """
-    Orchestrates the complete communication workflow.
-
-    Responsibilities:
-        1. Detect intent
-        2. Build context
-        3. Request clarification if needed
-        4. Generate AI messages
-        5. Return structured response
-    """
+    """Resolve message context, then generate only when clarification is complete."""
 
     def __init__(
         self,
@@ -42,105 +26,45 @@ class CommunicationAgent:
         self.context_builder = context_builder
         self.message_generation_service = message_generation_service
 
-    def process(
-        self,
-        request: MessageRequest,
-    ) -> MessageContext | MessageResponse:
-        """
-        Execute the complete communication workflow.
-        """
+    def prepare_context(self, request: MessageRequest) -> MessageContext:
+        """Resolve context without invoking the LLM or consuming quota."""
+        detected = self.intent_detector.detect(request)
+        result = self.context_builder.build_context(request=request, detected=detected)
+        return MessageContext(
+            **result["context"],
+            needs_clarification=result["needs_clarification"],
+            missing_fields=result["missing_fields"],
+            question=result["question"],
+        )
 
-        logger.info("=" * 60)
-        logger.info("Communication Agent started.")
+    def generate_from_context(
+        self, request: MessageRequest, context: MessageContext
+    ) -> MessageResponse:
+        """Generate with a resolved context; callers must enforce quota first."""
+        if context.needs_clarification:
+            raise CommunicationAgentError("Cannot generate before clarification.")
+        if any(value is None for value in (
+            context.platform, context.relationship, context.language, context.tone
+        )):
+            raise CommunicationAgentError("Cannot generate with incomplete context.")
 
-        try:
-            # -------------------------------------------------
-            # Step 1 — Intent Detection
-            # -------------------------------------------------
-            logger.info("Step 1/5 → Detect Intent")
+        messages = self.message_generation_service.generate(
+            message=request.message,
+            context=context.model_dump(mode="json", exclude_none=True),
+        )
+        logger.info("Generated %d message variants.", len(messages))
+        return MessageResponse(
+            original_message=request.message,
+            messages=messages,
+            detected_platform=context.platform,
+            detected_relationship=context.relationship,
+            detected_language=context.language,
+            detected_tone=context.tone,
+        )
 
-            detected = self.intent_detector.detect(request)
-
-            # -------------------------------------------------
-            # Step 2 — Context Building
-            # -------------------------------------------------
-            logger.info("Step 2/5 → Build Context")
-
-            context_result = self.context_builder.build_context(
-                request=request,
-                detected=detected,
-            )
-
-            context = context_result["context"]
-
-            message_context = MessageContext(
-                platform=context.get("platform"),
-                relationship=context.get("relationship"),
-                language=context.get("language"),
-                tone=context.get("tone"),
-                purpose=context.get("purpose"),
-                needs_clarification=context_result.get(
-                    "needs_clarification",
-                    False,
-                ),
-                missing_fields=context_result.get(
-                    "missing_fields",
-                    [],
-                ),
-                question=context_result.get("question"),
-            )
-
-            # -------------------------------------------------
-            # Step 3 — Clarification Check
-            # -------------------------------------------------
-            logger.info("Step 3/5 → Check Clarification")
-
-            if message_context.needs_clarification:
-                logger.info("Clarification required.")
-                logger.info(
-                    "Workflow paused until user provides missing information."
-                )
-
-                return message_context
-
-            logger.info("Context complete. Continuing workflow.")
-
-            # -------------------------------------------------
-            # Step 4 — AI Message Generation
-            # -------------------------------------------------
-            logger.info("Step 4/5 → Generate AI Messages")
-
-            generated_messages = (
-                self.message_generation_service.generate(
-                    message=request.message,
-                    context=message_context.model_dump(
-                        exclude_none=True,
-                    ),
-                )
-            )
-
-            logger.info(
-                "Generated %d message variants.",
-                len(generated_messages),
-            )
-
-            # -------------------------------------------------
-            # Step 5 — Return Structured Response
-            # -------------------------------------------------
-            logger.info("Step 5/5 → Returning structured response")
-            logger.info("Communication workflow completed successfully.")
-            logger.info("=" * 60)
-
-            return MessageResponse(
-                original_message=request.message,
-                messages=generated_messages,
-                detected_platform=message_context.platform,
-                detected_relationship=message_context.relationship,
-                detected_language=message_context.language,
-                detected_tone=message_context.tone,
-            )
-
-        except Exception:
-            logger.exception("Communication workflow failed.")
-
-            raise
+    def process(self, request: MessageRequest) -> MessageContext | MessageResponse:
+        """Run the workflow for callers outside the quota-enforcing API."""
+        context = self.prepare_context(request)
+        if context.needs_clarification:
+            return context
+        return self.generate_from_context(request, context)

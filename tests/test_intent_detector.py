@@ -82,6 +82,16 @@ class TestIntentDetectorRelationship:
         assert result["relationship_confidence"] == 1.0
 
 
+    def test_multiple_recipient_types_require_clarification(self, detector: IntentDetector) -> None:
+        message = "My sister suggested asking my manager for leave."
+        detected = detector.detect(MessageRequest(message=message))
+        assert detected["relationship"] is None
+        assert detected["relationship_confidence"] < 0.8
+        explicit = detector.detect(MessageRequest(message=message, relationship=Relationship.MANAGER))
+        assert explicit["relationship"] == Relationship.MANAGER
+        assert explicit["relationship_confidence"] == 1.0
+
+
 @pytest.mark.unit
 class TestIntentDetectorTone:
     """Tests for tone detection from message text and explicit overrides."""
@@ -212,3 +222,4 @@ class TestIntentDetectorWordBoundaryAndRobustness:
 
         assert result["platform"] == Platform.LINKEDIN
         assert result["language"] == Language.TELUGU
+

@@ -200,16 +200,34 @@ class QuotaService:
         principal: AuthPrincipal,
         client_ip: str,
         now: datetime | None = None,
+        *,
+        reservation_id: str | None = None,
     ) -> QuotaStatus:
         """
         Atomically reserve 1 quota unit before calling Gemini.
+        Pass a server-generated reservation ID for refundable message requests.
         Raises QuotaExceededError (HTTP 429) if any applicable limit is reached.
         """
         today, next_reset, retry_after = calculate_utc_reset(now)
         reset_at = next_reset.strftime("%Y-%m-%dT%H:%M:%SZ")
 
+        reserved_row = None
+        if reservation_id is not None:
+            reserved_row = self._call_rpc(
+                "reserve_message_quota",
+                {
+                    "p_reservation_id": reservation_id,
+                    "p_role": principal.role,
+                    "p_principal_id": principal.principal_id,
+                    "p_ip_hash": hash_client_ip(client_ip) if principal.role == "guest" else "",
+                    "p_registered_limit": settings.REGISTERED_DAILY_LIMIT,
+                    "p_guest_limit": settings.GUEST_DAILY_LIMIT,
+                    "p_ip_limit": settings.GUEST_IP_DAILY_LIMIT,
+                },
+            )
+
         if principal.role == "registered":
-            row = self._call_rpc(
+            row = reserved_row if reserved_row is not None else self._call_rpc(
                 "consume_registered_quota",
                 {
                     "p_user_id": principal.principal_id,
@@ -217,7 +235,9 @@ class QuotaService:
                 },
             )
             try:
-                allowed = bool(row["allowed"])
+                allowed = row["allowed"]
+                if not isinstance(allowed, bool):
+                    raise ValueError("Invalid quota decision")
                 used = int(row["used"])
                 remaining = int(row["remaining"])
                 limit_val = int(row["limit_value"])
@@ -239,18 +259,19 @@ class QuotaService:
                 raise QuotaExceededError(status)
             return status
 
-        ip_hash = hash_client_ip(client_ip)
-        row = self._call_rpc(
+        row = reserved_row if reserved_row is not None else self._call_rpc(
             "consume_guest_quota",
             {
                 "p_guest_id": principal.principal_id,
-                "p_ip_hash": ip_hash,
+                "p_ip_hash": hash_client_ip(client_ip),
                 "p_guest_limit": settings.GUEST_DAILY_LIMIT,
                 "p_ip_limit": settings.GUEST_IP_DAILY_LIMIT,
             },
         )
         try:
-            allowed = bool(row["allowed"])
+            allowed = row["allowed"]
+            if not isinstance(allowed, bool):
+                raise ValueError("Invalid quota decision")
             blocked_by = row.get("blocked_by")
             guest_used = int(row["guest_used"])
             guest_remaining = int(row["guest_remaining"])
@@ -276,6 +297,24 @@ class QuotaService:
         if not allowed:
             raise QuotaExceededError(status)
         return status
+
+    def finish_quota(self, reservation_id: str, *, refund: bool) -> None:
+        """Settle a server-created reservation; retry once on RPC failure."""
+        expected = "refunded" if refund else "completed"
+        for attempt in range(2):
+            try:
+                row = self._call_rpc(
+                    "finish_message_quota",
+                    {"p_reservation_id": reservation_id, "p_refund": refund},
+                )
+                if row.get("state") != expected:
+                    raise QuotaServiceUnavailableError(
+                        "Quota reservation could not be settled."
+                    )
+                return
+            except QuotaServiceUnavailableError:
+                if attempt == 1:
+                    raise
 
     def get_quota_status(
         self,
@@ -324,3 +363,4 @@ class QuotaService:
 def get_quota_service() -> QuotaService:
     """FastAPI dependency provider for QuotaService."""
     return QuotaService()
+

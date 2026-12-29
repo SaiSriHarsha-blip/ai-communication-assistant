@@ -11,7 +11,9 @@ class BaseLLM(ABC):
         self,
         prompt: str,
         temperature: float = 0.3,
-        max_output_tokens: int = 512,
+        max_output_tokens: int = 1024,
+        *,
+        system_instruction: str | None = None,
     ) -> GeminiResponse:
         """
         Generate text using an LLM.
@@ -20,6 +22,7 @@ class BaseLLM(ABC):
             prompt: Prompt to send to the model.
             temperature: Controls creativity.
             max_output_tokens: Maximum response length.
+            system_instruction: Trusted instructions separate from user input.
 
         Returns:
             GeminiResponse object containing structured output.
